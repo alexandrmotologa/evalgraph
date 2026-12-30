@@ -84,6 +84,10 @@ export default function CiPage() {
 
   const [previewText, setPreviewText] = useState("");
   const [previewTitle, setPreviewTitle] = useState("");
+  const [previewMeta, setPreviewMeta] = useState<{
+    runId: string;
+    format: "junit" | "pr-markdown" | "csv";
+  } | null>(null);
   const [importJson, setImportJson] = useState(SAMPLE_IMPORT);
   const [importing, setImporting] = useState(false);
 
@@ -202,6 +206,7 @@ export default function CiPage() {
     try {
       const content = await fetchRunExport(runId, format);
       setPreviewTitle(`${runId} (${format})`);
+      setPreviewMeta({ runId, format });
       setPreviewText(content);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load export.");
@@ -210,17 +215,27 @@ export default function CiPage() {
 
   const copyPreview = async () => {
     if (!previewText) return;
-    await navigator.clipboard.writeText(previewText);
-    setNotice("Copied export content to clipboard.");
+    setError(null);
+    try {
+      await navigator.clipboard.writeText(previewText);
+      setNotice("Copied export content to clipboard.");
+    } catch {
+      setError("Clipboard access was blocked by the browser. Use Download instead.");
+    }
   };
 
   const downloadPreview = () => {
     if (!previewText) return;
-    const isXml = previewTitle.includes("junit");
-    const isCsv = previewTitle.includes("csv");
-    const ext = isXml ? "xml" : isCsv ? "csv" : "md";
-    const mime = isXml ? "application/xml" : isCsv ? "text/csv" : "text/markdown";
-    triggerTextDownload(`evalgraph-export.${ext}`, previewText, mime);
+    const format = previewMeta?.format ?? "pr-markdown";
+    const runId = previewMeta?.runId ?? "evalgraph-export";
+    const ext = format === "junit" ? "xml" : format === "csv" ? "csv" : "md";
+    const mime =
+      format === "junit"
+        ? "application/xml;charset=utf-8"
+        : format === "csv"
+          ? "text/csv;charset=utf-8"
+          : "text/markdown;charset=utf-8";
+    triggerTextDownload(`${runId}-${format}.${ext}`, previewText, mime);
   };
 
   return (

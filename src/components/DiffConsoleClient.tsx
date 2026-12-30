@@ -6,6 +6,7 @@ import { Play, Sliders, AlertCircle, Loader2 } from "lucide-react";
 import {
   fetchRun,
   fetchRunExport,
+  fetchRuns,
   fetchVersions,
   runDiffSuite,
   triggerTextDownload,
@@ -106,6 +107,25 @@ export function DiffConsoleClient() {
 
         setBaseId(initialBase);
         setCandId(initialCand);
+
+        if (!qBase && !qCand) {
+          const history = await fetchRuns({ limit: 1 });
+          if (!active) return;
+          if (history.length > 0) {
+            const latest = await fetchRun(history[0].run_id);
+            if (!active) return;
+            setBaseId(latest.base_version_id);
+            setCandId(latest.cand_version_id);
+            setRun(latest);
+            const preferred =
+              latest.case_diffs.find((c) => c.case_id === "case-07-damaged-refund") ??
+              latest.case_diffs.find((c) => c.severity === "CRITICAL") ??
+              latest.case_diffs[0];
+            setSelectedCaseId(preferred?.case_id ?? "");
+            return;
+          }
+        }
+
         await executeRun(initialBase, initialCand, DEFAULT_THRESHOLDS);
       } catch (err) {
         if (active) {
