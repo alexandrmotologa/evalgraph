@@ -8,12 +8,7 @@ Given baseline node sequence $A = [a_1, \dots, a_m]$ and candidate sequence $B =
 - Mismatch score (`a_i != b_j`): `-1`
 - Gap penalty (skip or insert): `-2`
 
-Traceback uses deterministic tie-breaking:
-
-1. Diagonal match (`MATCH`) when `a_i == b_j` and score matches.
-2. Diagonal mismatch (`SUBSTITUTED`) when `a_i != b_j` and score matches.
-3. Up move (`SKIPPED_IN_V2`) representing a node executed in `v1` and omitted in `v2`.
-4. Left move (`ADDED_IN_V2`) representing a node introduced in `v2`.
+Traceback uses deterministic tie-breaking that shifts gaps to the right (preferring `SKIPPED_IN_V2` and `ADDED_IN_V2` on exact score ties during reverse traceback) so identical execution prefixes remain matched first and repeated retry loops appear cleanly at the divergence point.
 
 ### Derived Metrics
 
