@@ -14,3 +14,5 @@ Format follows Keep a Changelog and Semantic Versioning.
 - FastAPI REST API (`evalgraph/server.py`, `api/index.py`) with Pydantic v2 validation, bounded JSON batch imports, structured logging, security headers, rate limiting, and `/health` readiness endpoint.
 - Next.js 15 dark diff-engine console UI with `/` dual side-by-side DAG diff view, `/versions` candidate config builder, and `/ci` golden dataset manager and CI export console.
 - Automated `pytest`, `ruff`, TypeScript, ESLint, and Next.js build verification workflow.
+- Hardened config parsing for empty numeric environment variables, proxy-safe rate-limit bucket resolution, atomic SQLite batch imports, `409 Conflict` mapping, and `base_label`/`cand_label` Supabase parity.
+- Added SVG favicon (`src/app/icon.svg`), `robots.txt`, `sitemap.xml`, custom `404` page, OpenGraph/Twitter metadata, `Escape` dismissal for the mobile drawer, and PostCSS `8.5.35` override resolving all npm audit findings.

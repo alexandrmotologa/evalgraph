@@ -26,6 +26,20 @@ export const metadata: Metadata = {
   title: "evalgraph | LangGraph Trajectory Diff & Release Gate Console",
   description:
     "Side-by-side LangGraph v1 vs v2 trajectory diff analyzer using Needleman-Wunsch node alignment, hard invariant checks, SHIP/WARN/BLOCK release gates, and JUnit XML CI exports.",
+  metadataBase: new URL("https://evalgraph-alpha.vercel.app"),
+  openGraph: {
+    title: "evalgraph | LangGraph Trajectory Diff & Release Gate Console",
+    description:
+      "Compare LangGraph v1 vs v2 execution trajectories node-by-node, verify hard invariants, and export JUnit XML CI release gates.",
+    type: "website",
+    siteName: "evalgraph",
+  },
+  twitter: {
+    card: "summary",
+    title: "evalgraph | LangGraph Trajectory Diff & Release Gate Console",
+    description:
+      "Needleman-Wunsch trajectory alignment, invariant checks, and SHIP/WARN/BLOCK release gates for LangGraph workflows.",
+  },
 };
 
 export default function RootLayout({
