@@ -37,6 +37,10 @@ class StorageError(RuntimeError):
     """Raised when a persistence operation fails."""
 
 
+class ConflictError(StorageError):
+    """Raised when a unique identifier already exists."""
+
+
 class StorageBackend:
     """Unified interface for Supabase Postgres and SQLite WAL."""
 
@@ -67,6 +71,9 @@ class StorageBackend:
         raise NotImplementedError
 
     def create_case(self, case: GoldenCase) -> GoldenCase:
+        raise NotImplementedError
+
+    def create_cases_batch(self, cases: list[GoldenCase]) -> list[GoldenCase]:
         raise NotImplementedError
 
     def delete_case(self, workspace_id: str, case_id: str) -> bool:
@@ -321,23 +328,28 @@ class SQLiteStorage(StorageBackend):
 
     def create_version(self, version: GraphVersion) -> GraphVersion:
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO evalgraph_versions
-                (version_id, workspace_id, label, description, is_preset, config_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    version.version_id,
-                    version.workspace_id,
-                    version.label,
-                    version.description,
-                    1 if version.is_preset else 0,
-                    version.config.model_dump_json(),
-                    version.created_at,
-                ),
-            )
-            self._conn.commit()
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO evalgraph_versions
+                    (version_id, workspace_id, label, description, is_preset,
+                     config_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        version.version_id,
+                        version.workspace_id,
+                        version.label,
+                        version.description,
+                        1 if version.is_preset else 0,
+                        version.config.model_dump_json(),
+                        version.created_at,
+                    ),
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError as exc:
+                self._conn.rollback()
+                raise ConflictError(f"Version '{version.version_id}' already exists.") from exc
         return version
 
     def update_version(self, version: GraphVersion) -> GraphVersion | None:
@@ -395,30 +407,42 @@ class SQLiteStorage(StorageBackend):
         return self._row_to_case(row) if row else None
 
     def create_case(self, case: GoldenCase) -> GoldenCase:
+        return self.create_cases_batch([case])[0]
+
+    def create_cases_batch(self, cases: list[GoldenCase]) -> list[GoldenCase]:
+        if not cases:
+            return []
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO evalgraph_cases
-                (case_id, workspace_id, title, category, input_json, required_nodes,
-                 forbidden_nodes, expected_outcome, max_steps, is_preset, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    case.case_id,
-                    case.workspace_id,
-                    case.title,
-                    case.category,
-                    case.input.model_dump_json(),
-                    json.dumps(case.required_nodes),
-                    json.dumps(case.forbidden_nodes),
-                    case.expected_outcome,
-                    case.max_steps,
-                    1 if case.is_preset else 0,
-                    case.created_at,
-                ),
-            )
-            self._conn.commit()
-        return case
+            try:
+                self._conn.executemany(
+                    """
+                    INSERT INTO evalgraph_cases
+                    (case_id, workspace_id, title, category, input_json, required_nodes,
+                     forbidden_nodes, expected_outcome, max_steps, is_preset, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            case.case_id,
+                            case.workspace_id,
+                            case.title,
+                            case.category,
+                            case.input.model_dump_json(),
+                            json.dumps(case.required_nodes),
+                            json.dumps(case.forbidden_nodes),
+                            case.expected_outcome,
+                            case.max_steps,
+                            1 if case.is_preset else 0,
+                            case.created_at,
+                        )
+                        for case in cases
+                    ],
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError as exc:
+                self._conn.rollback()
+                raise ConflictError("One or more case identifiers already exist.") from exc
+        return cases
 
     def delete_case(self, workspace_id: str, case_id: str) -> bool:
         with self._lock:
@@ -533,6 +557,11 @@ class SQLiteStorage(StorageBackend):
     ) -> tuple[bool, int, int]:
         now = time.time()
         with self._lock:
+            # Prune expired buckets to prevent unbounded growth in local SQLite.
+            self._conn.execute(
+                "DELETE FROM evalgraph_rate_limits WHERE (? - window_start) >= ?",
+                (now, window_seconds * 2),
+            )
             row = self._conn.execute(
                 "SELECT window_start, hit_count FROM evalgraph_rate_limits WHERE bucket_key = ?",
                 (bucket_key,),
@@ -608,6 +637,8 @@ class SupabaseStorage(StorageBackend):
         except httpx.HTTPError as exc:
             logger.error("supabase_http_error", extra={"method": method, "path": path})
             raise StorageError("Database request failed") from exc
+        if resp.status_code == 409:
+            raise ConflictError("Record with this identifier already exists.")
         if resp.status_code >= 400:
             logger.error(
                 "supabase_status_error",
@@ -710,6 +741,8 @@ class SupabaseStorage(StorageBackend):
             workspace_id=row["workspace_id"],
             base_version_id=row["base_version_id"],
             cand_version_id=row["cand_version_id"],
+            base_label=str(row.get("base_label") or ""),
+            cand_label=str(row.get("cand_label") or ""),
             verdict=row["verdict"],
             summary_metrics=RunSummaryMetrics.model_validate(row["summary_metrics"]),
             gate_reasons=list(row.get("gate_reasons", [])),
@@ -819,24 +852,32 @@ class SupabaseStorage(StorageBackend):
         return self._row_to_case(rows[0]) if rows else None
 
     def create_case(self, case: GoldenCase) -> GoldenCase:
+        return self.create_cases_batch([case])[0]
+
+    def create_cases_batch(self, cases: list[GoldenCase]) -> list[GoldenCase]:
+        if not cases:
+            return []
         resp = self._request(
             "POST",
             "evalgraph_cases",
-            json_body={
-                "case_id": case.case_id,
-                "workspace_id": case.workspace_id,
-                "title": case.title,
-                "category": case.category,
-                "input_json": case.input.model_dump(),
-                "required_nodes": case.required_nodes,
-                "forbidden_nodes": case.forbidden_nodes,
-                "expected_outcome": case.expected_outcome,
-                "max_steps": case.max_steps,
-                "is_preset": case.is_preset,
-                "created_at": case.created_at,
-            },
+            json_body=[
+                {
+                    "case_id": case.case_id,
+                    "workspace_id": case.workspace_id,
+                    "title": case.title,
+                    "category": case.category,
+                    "input_json": case.input.model_dump(),
+                    "required_nodes": case.required_nodes,
+                    "forbidden_nodes": case.forbidden_nodes,
+                    "expected_outcome": case.expected_outcome,
+                    "max_steps": case.max_steps,
+                    "is_preset": case.is_preset,
+                    "created_at": case.created_at,
+                }
+                for case in cases
+            ],
         )
-        return self._row_to_case(resp.json()[0])
+        return [self._row_to_case(r) for r in resp.json()]
 
     def delete_case(self, workspace_id: str, case_id: str) -> bool:
         resp = self._request(
@@ -859,6 +900,8 @@ class SupabaseStorage(StorageBackend):
                 "workspace_id": run.workspace_id,
                 "base_version_id": run.base_version_id,
                 "cand_version_id": run.cand_version_id,
+                "base_label": run.base_label,
+                "cand_label": run.cand_label,
                 "verdict": run.verdict,
                 "summary_metrics": run.summary_metrics.model_dump(),
                 "gate_reasons": run.gate_reasons,
@@ -883,10 +926,14 @@ class SupabaseStorage(StorageBackend):
         if not rows:
             return None
         run = self._row_to_run(rows[0])
-        base_v = self.get_version(workspace_id, run.base_version_id)
-        cand_v = self.get_version(workspace_id, run.cand_version_id)
-        run.base_label = base_v.label if base_v else run.base_version_id
-        run.cand_label = cand_v.label if cand_v else run.cand_version_id
+        if not run.base_label or not run.cand_label:
+            versions_map = {v.version_id: v.label for v in self.list_versions(workspace_id)}
+            run.base_label = run.base_label or versions_map.get(
+                run.base_version_id, run.base_version_id
+            )
+            run.cand_label = run.cand_label or versions_map.get(
+                run.cand_version_id, run.cand_version_id
+            )
         return run
 
     def list_runs(
@@ -901,8 +948,8 @@ class SupabaseStorage(StorageBackend):
         params: dict[str, Any] = {
             "workspace_id": f"eq.{workspace_id}",
             "select": (
-                "run_id,workspace_id,base_version_id,cand_version_id,verdict,"
-                "summary_metrics,gate_reasons,created_at"
+                "run_id,workspace_id,base_version_id,cand_version_id,base_label,cand_label,"
+                "verdict,summary_metrics,gate_reasons,created_at"
             ),
             "order": "created_at.desc",
             "limit": str(bounded_limit),
@@ -911,21 +958,33 @@ class SupabaseStorage(StorageBackend):
         if verdict in {"SHIP", "WARN", "BLOCK"}:
             params["verdict"] = f"eq.{verdict}"
         resp = self._request("GET", "evalgraph_runs", params=params)
-        versions_map = {v.version_id: v.label for v in self.list_versions(workspace_id)}
+        rows = resp.json()
+        needs_labels = any(not r.get("base_label") or not r.get("cand_label") for r in rows)
+        versions_map = (
+            {v.version_id: v.label for v in self.list_versions(workspace_id)}
+            if needs_labels
+            else {}
+        )
         return [
             DiffRunListItem(
                 run_id=r["run_id"],
                 workspace_id=r["workspace_id"],
                 base_version_id=r["base_version_id"],
                 cand_version_id=r["cand_version_id"],
-                base_label=versions_map.get(r["base_version_id"], r["base_version_id"]),
-                cand_label=versions_map.get(r["cand_version_id"], r["cand_version_id"]),
+                base_label=str(
+                    r.get("base_label")
+                    or versions_map.get(r["base_version_id"], r["base_version_id"])
+                ),
+                cand_label=str(
+                    r.get("cand_label")
+                    or versions_map.get(r["cand_version_id"], r["cand_version_id"])
+                ),
                 verdict=r["verdict"],
                 summary_metrics=RunSummaryMetrics.model_validate(r["summary_metrics"]),
                 gate_reasons=list(r.get("gate_reasons", [])),
                 created_at=str(r["created_at"]),
             )
-            for r in resp.json()
+            for r in rows
         ]
 
     def delete_run(self, workspace_id: str, run_id: str) -> bool:

@@ -381,9 +381,13 @@ def build_agent_graph(config: GraphVersionConfig):
     return builder.compile()
 
 
-def execute_graph_case(version: GraphVersion, case: GoldenCase) -> GraphExecution:
+def execute_graph_case(
+    version: GraphVersion,
+    case: GoldenCase,
+    compiled_graph: Any | None = None,
+) -> GraphExecution:
     """Execute one golden case on a compiled LangGraph version."""
-    compiled = build_agent_graph(version.config)
+    compiled = compiled_graph if compiled_graph is not None else build_agent_graph(version.config)
     initial_state: AgentState = {
         "ticket_id": case.input.ticket_id,
         "intent": case.input.intent,

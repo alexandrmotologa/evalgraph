@@ -106,21 +106,37 @@ NODE_LABELS: dict[str, str] = {
 }
 
 
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
 def get_env_settings() -> dict[str, object]:
     raw_origins = os.getenv(
         "EVALGRAPH_CORS_ORIGINS",
         "http://localhost:3000,http://127.0.0.1:3000",
     )
     origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+    trust_proxy = (os.getenv("EVALGRAPH_TRUST_PROXY") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     return {
         "supabase_url": os.getenv("SUPABASE_URL", "").strip().rstrip("/"),
         "supabase_anon_key": os.getenv("SUPABASE_ANON_KEY", "").strip(),
         "sqlite_path": os.getenv("EVALGRAPH_SQLITE_PATH", "./data/evalgraph.db").strip(),
-        "default_workspace": os.getenv("EVALGRAPH_DEFAULT_WORKSPACE", "demo").strip().lower(),
-        "cors_origins": origins,
-        "rate_limit_max": max(1, int(os.getenv("EVALGRAPH_RATE_LIMIT_MAX", "120"))),
-        "rate_limit_window_seconds": max(
-            1, int(os.getenv("EVALGRAPH_RATE_LIMIT_WINDOW_SECONDS", "60"))
+        "default_workspace": (
+            (os.getenv("EVALGRAPH_DEFAULT_WORKSPACE") or "demo").strip().lower()
         ),
-        "log_level": os.getenv("EVALGRAPH_LOG_LEVEL", "INFO").strip().upper(),
+        "cors_origins": origins,
+        "trust_proxy": trust_proxy,
+        "rate_limit_max": _env_int("EVALGRAPH_RATE_LIMIT_MAX", 120),
+        "rate_limit_window_seconds": _env_int("EVALGRAPH_RATE_LIMIT_WINDOW_SECONDS", 60),
+        "log_level": (os.getenv("EVALGRAPH_LOG_LEVEL") or "INFO").strip().upper(),
     }

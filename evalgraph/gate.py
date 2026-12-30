@@ -6,7 +6,7 @@ import math
 from typing import Literal
 
 from evalgraph.aligner import align_trajectories
-from evalgraph.graph_runner import execute_graph_case
+from evalgraph.graph_runner import build_agent_graph, execute_graph_case
 from evalgraph.models import (
     CaseDiff,
     GateThresholds,
@@ -104,10 +104,18 @@ def _percentile(values: list[float], pct: float) -> float:
     return round(ordered[idx], 1)
 
 
-def diff_case(case: GoldenCase, base_version: GraphVersion, cand_version: GraphVersion) -> CaseDiff:
+def diff_case(
+    case: GoldenCase,
+    base_version: GraphVersion,
+    cand_version: GraphVersion,
+    thresholds: GateThresholds | None = None,
+    base_graph: object | None = None,
+    cand_graph: object | None = None,
+) -> CaseDiff:
     """Execute and align a single golden case across baseline and candidate versions."""
-    base_exec = execute_graph_case(base_version, case)
-    cand_exec = execute_graph_case(cand_version, case)
+    active_thresholds = thresholds or GateThresholds()
+    base_exec = execute_graph_case(base_version, case, compiled_graph=base_graph)
+    cand_exec = execute_graph_case(cand_version, case, compiled_graph=cand_graph)
 
     alignment = align_trajectories(
         base_exec.path,
@@ -131,7 +139,11 @@ def diff_case(case: GoldenCase, base_version: GraphVersion, cand_version: GraphV
     severity: Literal["CRITICAL", "WARN", "INFO", "PASS"]
     if invariant_regressed or new_forbidden_hits or not cand_inv.passed:
         severity = "CRITICAL"
-    elif cost_delta_pct > 20.0 or latency_delta_pct > 25.0 or alignment.similarity_pct < 80.0:
+    elif (
+        cost_delta_pct > active_thresholds.max_cost_increase_pct
+        or latency_delta_pct > active_thresholds.max_p95_latency_increase_pct
+        or alignment.similarity_pct < active_thresholds.min_trajectory_similarity_pct
+    ):
         severity = "WARN"
     elif alignment.first_divergence_index is not None:
         severity = "INFO"
@@ -168,7 +180,19 @@ def evaluate_suite(
 ) -> tuple[Verdict, RunSummaryMetrics, list[str], list[CaseDiff]]:
     """Run all golden cases and compute suite metrics plus SHIP / WARN / BLOCK verdict."""
     active_thresholds = thresholds or GateThresholds()
-    case_diffs = [diff_case(case, base_version, cand_version) for case in cases]
+    base_graph = build_agent_graph(base_version.config)
+    cand_graph = build_agent_graph(cand_version.config)
+    case_diffs = [
+        diff_case(
+            case,
+            base_version,
+            cand_version,
+            thresholds=active_thresholds,
+            base_graph=base_graph,
+            cand_graph=cand_graph,
+        )
+        for case in cases
+    ]
     total = len(case_diffs)
 
     if total == 0:

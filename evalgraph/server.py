@@ -44,7 +44,13 @@ from evalgraph.models import (
     RunRequest,
     validate_slug,
 )
-from evalgraph.storage import StorageBackend, StorageError, create_storage_backend, utc_now_iso
+from evalgraph.storage import (
+    ConflictError,
+    StorageBackend,
+    StorageError,
+    create_storage_backend,
+    utc_now_iso,
+)
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -77,9 +83,13 @@ def _slugify(prefix: str, text: str) -> str:
     return candidate[:64].strip("-")
 
 
-def _client_bucket(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    client_ip = forwarded.split(",")[0].strip() if forwarded else ""
+def _client_bucket(request: Request, trust_proxy: bool = False) -> str:
+    client_ip = ""
+    if trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            # Trust the rightmost proxy-appended hop rather than caller-controlled prefix.
+            client_ip = forwarded.split(",")[-1].strip()
     if not client_ip and request.client:
         client_ip = request.client.host
     safe_ip = re.sub(r"[^a-zA-Z0-9._-]", "_", client_ip or "local")[:60]
@@ -93,6 +103,7 @@ def create_app(storage: StorageBackend | None = None) -> FastAPI:
     store = storage or create_storage_backend()
     rate_limit_max = int(settings["rate_limit_max"])
     rate_limit_window = int(settings["rate_limit_window_seconds"])
+    trust_proxy = bool(settings["trust_proxy"])
     default_workspace = str(settings["default_workspace"])
 
     app = FastAPI(
@@ -122,7 +133,7 @@ def create_app(storage: StorageBackend | None = None) -> FastAPI:
         return response
 
     def _enforce_rate_limit(request: Request) -> None:
-        bucket = _client_bucket(request)
+        bucket = _client_bucket(request, trust_proxy=trust_proxy)
         try:
             allowed, _, reset_in = store.consume_rate_limit(
                 bucket, rate_limit_max, rate_limit_window
@@ -143,6 +154,10 @@ def create_app(storage: StorageBackend | None = None) -> FastAPI:
             return validate_slug(raw, "workspace_id")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.exception_handler(ConflictError)
+    async def conflict_error_handler(_request: Request, exc: ConflictError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     @app.exception_handler(StorageError)
     async def storage_error_handler(_request: Request, _exc: StorageError) -> JSONResponse:
@@ -369,25 +384,30 @@ def create_app(storage: StorageBackend | None = None) -> FastAPI:
                     detail=f"Validation failed at case index {idx}: {exc.errors()[0]['msg']}",
                 ) from exc
 
-        created: list[GoldenCase] = []
+        to_create: list[GoldenCase] = []
+        seen_ids: set[str] = set()
+        now_iso = utc_now_iso()
         for item in validated:
             case_id = item.case_id or _slugify("case", item.title)
-            if store.get_case(ws, case_id) is not None:
+            if case_id in seen_ids or store.get_case(ws, case_id) is not None:
                 case_id = _slugify("case", item.title)
-            case = GoldenCase(
-                case_id=case_id,
-                workspace_id=ws,
-                title=item.title.strip(),
-                category=item.category.strip(),
-                input=item.input,
-                required_nodes=item.required_nodes,
-                forbidden_nodes=item.forbidden_nodes,
-                expected_outcome=item.expected_outcome,
-                max_steps=item.max_steps,
-                is_preset=False,
-                created_at=utc_now_iso(),
+            seen_ids.add(case_id)
+            to_create.append(
+                GoldenCase(
+                    case_id=case_id,
+                    workspace_id=ws,
+                    title=item.title.strip(),
+                    category=item.category.strip(),
+                    input=item.input,
+                    required_nodes=item.required_nodes,
+                    forbidden_nodes=item.forbidden_nodes,
+                    expected_outcome=item.expected_outcome,
+                    max_steps=item.max_steps,
+                    is_preset=False,
+                    created_at=now_iso,
+                )
             )
-            created.append(store.create_case(case))
+        created = store.create_cases_batch(to_create)
         return BatchImportResponse(imported_count=len(created), cases=created)
 
     @app.delete("/api/cases/{case_id}", status_code=204)

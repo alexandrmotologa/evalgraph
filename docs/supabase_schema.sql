@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS public.evalgraph_runs (
   workspace_id text NOT NULL CHECK (workspace_id ~ '^[a-z0-9][a-z0-9_-]{1,63}$'),
   base_version_id text NOT NULL,
   cand_version_id text NOT NULL,
+  base_label text NOT NULL DEFAULT '',
+  cand_label text NOT NULL DEFAULT '',
   verdict text NOT NULL CHECK (verdict IN ('SHIP', 'WARN', 'BLOCK')),
   summary_metrics jsonb NOT NULL,
   gate_reasons jsonb NOT NULL DEFAULT '[]'::jsonb,
@@ -43,6 +45,10 @@ CREATE TABLE IF NOT EXISTS public.evalgraph_runs (
   junit_xml text NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.evalgraph_runs
+  ADD COLUMN IF NOT EXISTS base_label text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS cand_label text NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS evalgraph_runs_workspace_created_idx
   ON public.evalgraph_runs (workspace_id, created_at DESC);
