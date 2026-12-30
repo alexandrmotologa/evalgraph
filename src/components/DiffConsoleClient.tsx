@@ -179,8 +179,8 @@ export function DiffConsoleClient() {
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-end gap-2.5 w-full xl:w-auto">
-            <div className="flex-1 sm:min-w-[248px]">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap xl:flex-nowrap sm:items-end gap-2.5 w-full xl:w-auto">
+            <div className="flex-1 min-w-0 sm:min-w-[210px] xl:min-w-[244px]">
               <label
                 htmlFor="base-version"
                 className="block text-[11px] uppercase tracking-wider text-[#8b9bb0] font-medium mb-1"
@@ -202,7 +202,7 @@ export function DiffConsoleClient() {
               </select>
             </div>
 
-            <div className="flex-1 sm:min-w-[248px]">
+            <div className="flex-1 min-w-0 sm:min-w-[210px] xl:min-w-[244px]">
               <label
                 htmlFor="cand-version"
                 className="block text-[11px] uppercase tracking-wider text-[#8b9bb0] font-medium mb-1"

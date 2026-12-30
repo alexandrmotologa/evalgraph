@@ -195,6 +195,11 @@ export default function CiPage() {
     try {
       await deleteRun(runId);
       setRuns((prev) => prev.filter((r) => r.run_id !== runId));
+      if (previewMeta?.runId === runId) {
+        setPreviewText("");
+        setPreviewTitle("");
+        setPreviewMeta(null);
+      }
       setNotice(`Deleted run "${runId}".`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete run.");
